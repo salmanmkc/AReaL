@@ -1,4 +1,17 @@
-FROM lmsysorg/sglang:v0.5.7-cu129-amd64-runtime
+# Unified Dockerfile for AReaL Docker images.
+# Supports sglang and vllm variants via build arguments.
+# Both variants use the same base image; VARIANT controls which
+# inference backend (sglang or vllm) is installed via pip extras.
+#
+# Usage:
+#   # SGLang variant (default):
+#   docker build -t areal-runtime-sglang .
+#
+#   # vLLM variant:
+#   docker build --build-arg VARIANT=vllm -t areal-runtime-vllm .
+
+ARG BASE_IMAGE=lmsysorg/sglang:v0.5.7-cu129-amd64-runtime
+FROM ${BASE_IMAGE}
 
 WORKDIR /
 
@@ -7,6 +20,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 # Install system dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
+    curl \
+    git \
     net-tools \
     unzip \
     kmod \
@@ -155,12 +170,16 @@ RUN curl -fsSL https://fnm.vercel.app/install | bash -s -- --install-dir "$FNM_D
 # C++ packages that aren't in uv.lock.
 ##############################################################
 
+# Declare VARIANT here (not at top) so all layers above share cache across variants.
+# ARG values affect Docker cache from first usage onwards.
+ARG VARIANT=sglang
+
 # Install the project's dependencies (not the project itself)
 # This adds packages without removing unlisted ones (like our C++ packages)
-# Use --extra cuda to install all CUDA-dependent packages (sglang, vllm, megatron, tms)
+# VARIANT selects the inference backend (sglang or vllm)
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
-    uv pip install -r pyproject.toml --extra cuda --group dev
+    uv pip install -r pyproject.toml --extra ${VARIANT} --extra cuda-train --group dev
 
 ##############################################################
 # STAGE 4: Misc fixes and final setup
@@ -172,7 +191,7 @@ RUN uv pip uninstall pynvml
 # Install nvidia-ml-py to replace pynvml
 RUN uv pip install -U setuptools nvidia-ml-py
 
-# Remove libcudnn9 to avoid conflicts with torch
+# Remove libcudnn9 to avoid conflicts with torch (no-op if not present in base image)
 RUN apt-get --purge remove -y --allow-change-held-packages libcudnn9* \
     && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/*
@@ -191,3 +210,7 @@ RUN uv pip install --no-deps -e /AReaL
 
 # Place executables in the environment at the front of the path
 ENV PATH="/AReaL/.venv/bin:$PATH"
+
+# Reset entrypoint (some base images set custom entrypoints; this ensures /bin/bash)
+ENTRYPOINT []
+CMD ["/bin/bash"]
